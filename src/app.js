@@ -13,6 +13,7 @@ document.body.classList.toggle('mac', isMac);
 $('mode-shortcut').textContent = isMac ? '⌘ E' : 'Ctrl E';
 let source = '';
 let currentDocument = {};
+let recentFiles = [];
 let editing = false;
 let editor;
 let revision = 0;
@@ -88,6 +89,29 @@ function setOutline(headings) {
   }, { root: $('preview-scroll'), rootMargin: '0px 0px -65% 0px' });
   headings.forEach(heading => { const element = document.getElementById(heading.id); if (element) observer.observe(element); });
 }
+function setRecent(files) {
+  recentFiles = files;
+  renderRecent();
+}
+function renderRecent() {
+  // The open document is already on screen, so list only the others.
+  const others = recentFiles.filter(file => file.path !== currentDocument.filePath);
+  $('recent').hidden = !others.length;
+  $('recent-list').replaceChildren(...others.map(file => {
+    const button = document.createElement('button');
+    const name = document.createElement('span');
+    const folder = document.createElement('span');
+    name.className = 'recent-name'; name.textContent = file.name;
+    folder.className = 'recent-folder'; folder.textContent = file.folder;
+    button.title = file.path;
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>';
+    button.append(name, folder);
+    button.addEventListener('click', () => {
+      api.openRecent(file.path).catch(() => toast('Something went wrong. Your document is still here.'));
+    });
+    return button;
+  }));
+}
 async function preview() {
   if (!source.trim()) {
     await renderMarkdown($('preview'), '', { onHeadings: setOutline });
@@ -126,6 +150,7 @@ function applyDocument(document) {
   }
   updateStatus(document.dirty);
   updateStats();
+  renderRecent();
   if (document.reason === 'save') { toast('Document saved'); if (!editing) void preview(); }
 }
 async function action(name) {
@@ -166,6 +191,7 @@ $('preview').addEventListener('click', event => {
   else toast('Use Open a document to follow a local file link.');
 });
 api?.onDocument(applyDocument);
+api?.onRecent(setRecent);
 api?.onCommand(name => {
   if (zoom.command(name)) return;
   if (name === 'toggle-mode') setMode(!editing);
@@ -193,5 +219,8 @@ document.addEventListener('keydown', event => {
   if (key === 'f') { setMode(true); openSearchPanel(editor); }
 }, true);
 updateOutlineVisibility(); updateThemeLabel();
-if (api) api.getDocument().then(applyDocument).catch(() => toast('Could not load your document. Please reopen the app.'));
+if (api) {
+  api.getDocument().then(applyDocument).catch(() => toast('Could not load your document. Please reopen the app.'));
+  api.getRecent().then(setRecent).catch(() => toast('Could not load recent documents.'));
+}
 else applyDocument({ name: 'Untitled.md', content: '# Welcome to Mkd\n\nOpen the desktop app to get started.', dirty: false });

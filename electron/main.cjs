@@ -4,6 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { welcome } = require('./welcome.cjs');
 const { documentFromArguments } = require('./arguments.cjs');
+const { RecentFiles } = require('./recent.cjs');
 app.setName('Mkd');
 
 let window;
@@ -17,6 +18,7 @@ let pendingFile = documentFromArguments(process.argv.slice(process.defaultApp ? 
 const ownsInstance = app.requestSingleInstanceLock({ file: pendingFile });
 if (!ownsInstance) app.quit();
 const filters = [{ name: 'Markdown', extensions: ['md', 'markdown', 'mdown', 'txt'] }];
+const recent = new RecentFiles(path.join(app.getPath('userData'), 'recent-files.json'));
 const dirty = () => content !== savedContent;
 const snapshot = () => ({ content, name: filePath ? path.basename(filePath) : 'Untitled.md',
   filePath, baseURL: filePath ? pathToFileURL(path.dirname(filePath) + path.sep).href : null,
@@ -28,9 +30,24 @@ function updateTitle() {
   window.setDocumentEdited(dirty());
   if (process.platform === 'darwin') window.setRepresentedFilename(filePath || '');
 }
+const recentList = () => recent.files.map(file => ({ path: file, name: path.basename(file),
+  folder: path.basename(path.dirname(file)) || path.dirname(file) }));
+function publishRecent() {
+  if (window && !window.isDestroyed()) window.webContents.send('recent:changed', recentList());
+}
+function remember(file) {
+  app.addRecentDocument(file);
+  recent.add(file);
+}
+function forget(file) {
+  recent.remove(file);
+  publishRecent();
+}
 function publish(reason = 'replace') {
   updateTitle();
   window.webContents.send('document:loaded', { ...snapshot(), reason });
+  // After the document, so the list is never drawn against the previous one.
+  publishRecent();
 }
 async function save(as = false) {
   let destination = filePath;
@@ -50,7 +67,7 @@ async function save(as = false) {
   } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
   filePath = destination;
   savedContent = saving;
-  app.addRecentDocument(destination);
+  remember(destination);
   publish('save');
   return true;
 }
@@ -65,12 +82,16 @@ async function canReplace() {
 }
 async function loadFile(target) {
   // Read first, so a failed open never replaces the current document.
-  const bytes = await fs.readFile(target);
+  const bytes = await fs.readFile(target).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    forget(path.resolve(target));
+    throw new Error(`${path.basename(target)} has been moved or deleted.`);
+  });
   if (bytes.includes(0)) throw new Error('This file appears to be binary. Please choose a Markdown or text file.');
   content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   savedContent = content;
   filePath = path.resolve(target);
-  app.addRecentDocument(filePath);
+  remember(filePath);
   publish();
 }
 async function action(name, target) {
@@ -187,6 +208,13 @@ app.whenReady().then(async () => {
     trusted(event);
     if (!['new', 'open', 'save', 'save-as'].includes(name)) throw new Error('Unknown action');
     return action(name);
+  });
+  ipcMain.handle('recent:get', event => { trusted(event); return recentList(); });
+  // Only paths the main process recorded itself can be opened from the list.
+  ipcMain.handle('recent:open', (event, file) => {
+    trusted(event);
+    if (!recent.includes(file)) throw new Error('Unknown recent document');
+    return action('open', file);
   });
   ipcMain.handle('link:open', async (event, url) => {
     trusted(event);

@@ -8,3 +8,16 @@
 .zoom-percentage { min-width: 48px; height: 27px; border-radius: 5px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
 .reading-controls .view-indicator { display: flex; align-items: center; gap: 8px; }
 @media (max-width: 760px) { .reading-controls .view-indicator, .reading-controls > .toolbar-divider { display: none; } }
+
+/* Recent documents sit under Open, and give way to the outline in short windows. */
+.recent { display: flex; flex-direction: column; min-height: 0; flex: 0 1 auto; margin-top: 22px; }
+.recent > .eyebrow { padding: 0 8px 8px; }
+#recent-list { overflow: auto; min-height: 0; margin: 0 -3px; padding: 0 3px; }
+#recent-list button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border-radius: 5px; text-align: left; font-size: 11px; color: var(--secondary); }
+#recent-list svg { width: 15px; height: 15px; color: var(--muted); }
+/* The file name matters most, so the folder hint gives up space first. */
+.recent-name, .recent-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-name { flex: 0 1 auto; min-width: 0; }
+.recent-folder { flex: 1 1 0; min-width: 4.5em; color: var(--muted); font-size: 10px; text-align: right; }
+.recent:not([hidden]) + .sidebar-rule { margin-top: 18px; }
+#outline { min-height: 64px; }
