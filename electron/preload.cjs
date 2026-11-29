@@ -5,6 +5,13 @@ contextBridge.exposeInMainWorld('desktop', {
   update: content => ipcRenderer.invoke('document:update', content),
   action: name => ipcRenderer.invoke('document:action', name),
   openExternal: url => ipcRenderer.invoke('link:open', url),
+  getRecent: () => ipcRenderer.invoke('recent:get'),
+  openRecent: file => ipcRenderer.invoke('recent:open', file),
+  onRecent: callback => {
+    const handler = (_, files) => callback(files);
+    ipcRenderer.on('recent:changed', handler);
+    return () => ipcRenderer.removeListener('recent:changed', handler);
+  },
   onDocument: callback => {
     const handler = (_, document) => callback(document);
     ipcRenderer.on('document:loaded', handler);

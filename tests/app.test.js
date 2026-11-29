@@ -1,5 +1,5 @@
 import { test, expect, _electron as electron } from '@playwright/test';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -259,4 +259,102 @@ test('Ctrl-scroll zooms the preview while ordinary scrolling leaves zoom unchang
   expect(Number((await page.locator('#zoom-level').textContent()).replace('%', ''))).toBeGreaterThan(100);
   await page.keyboard.press(`${modifier}+0`);
   await expect(page.locator('#zoom-level')).toHaveText('100%');
+});
+
+test('recent documents reopen from the sidebar and are remembered across launches', async () => {
+  const first = path.join(temporary, 'first.md');
+  const second = path.join(temporary, 'second.md');
+  await writeFile(first, '# First document');
+  await writeFile(second, '# Second document');
+  const recent = page.getByRole('navigation', { name: 'Recent documents' });
+  await expect(page.locator('#recent')).toBeHidden();
+  for (const file of [first, second]) {
+    await mockOpen(file);
+    await page.getByRole('button', { name: /Open a document/ }).click();
+  }
+  await expect(page.locator('#preview h1')).toHaveText('Second document');
+  // The open document is not repeated in its own recent list.
+  await expect(recent.getByRole('button')).toHaveText([/first\.md/]);
+  await page.screenshot({ path: 'test-results/recent.png', fullPage: true });
+  await recent.getByRole('button', { name: /first\.md/ }).click();
+  await expect(page.locator('#preview h1')).toHaveText('First document');
+  await expect(recent.getByRole('button')).toHaveText([/second\.md/]);
+
+  await expect.poll(async () => JSON.parse(await readFile(path.join(temporary, 'recent-files.json'), 'utf8').catch(() => '[]')))
+    .toEqual([first, second]);
+  await app.close();
+  app = null; // If the relaunch fails, teardown still removes the temporary folder.
+  app = await electron.launch({ args: ['.', `--user-data-dir=${temporary}`] });
+  page = await app.firstWindow();
+  await expect(page.locator('#preview h1')).toHaveText('A little space for big ideas.');
+  await expect(page.getByRole('navigation', { name: 'Recent documents' }).getByRole('button')).toHaveText([/first\.md/, /second\.md/]);
+});
+
+test('recent documents ask before discarding changes, and moved files leave the list', async () => {
+  const kept = path.join(temporary, 'kept.md');
+  const moved = path.join(temporary, 'moved.md');
+  await writeFile(kept, '# Kept');
+  await writeFile(moved, '# Moved');
+  for (const file of [moved, kept]) {
+    await mockOpen(file);
+    await page.getByRole('button', { name: /Open a document/ }).click();
+  }
+  await expect(page.locator('#preview h1')).toHaveText('Kept');
+  const recent = page.getByRole('navigation', { name: 'Recent documents' });
+
+  await edit('# Draft in progress');
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 2 }); });
+  await recent.getByRole('button', { name: /moved\.md/ }).click();
+  await expect(page.getByRole('textbox', { name: 'Raw Markdown' })).toContainText('Draft in progress');
+
+  await rm(moved);
+  await app.evaluate(({ dialog }) => {
+    global.lastError = null;
+    dialog.showMessageBox = async (_, options) => {
+      if (options.type === 'error') global.lastError = options;
+      return { response: 1 };
+    };
+  });
+  await recent.getByRole('button', { name: /moved\.md/ }).click();
+  await expect.poll(() => app.evaluate(() => global.lastError?.detail)).toBe('moved.md has been moved or deleted.');
+  await expect(page.locator('#recent')).toBeHidden();
+  await expect(page.locator('#filename')).toHaveText('kept.md');
+});
+
+test('the renderer can only open files from the recent list', async () => {
+  const secret = path.join(temporary, 'not-recent.md');
+  await writeFile(secret, '# Never opened');
+  await expect(page.evaluate(file => window.desktop.openRecent(file), secret)).rejects.toThrow(/Unknown recent document/);
+  await expect(page.locator('#preview h1')).toHaveText('A little space for big ideas.');
+});
+
+test('a failed save before switching documents is reported, not blamed on the other document', async () => {
+  const other = path.join(temporary, 'other.md');
+  const folder = path.join(temporary, 'renamed-later');
+  const current = path.join(folder, 'current.md');
+  await mkdir(folder);
+  await writeFile(other, '# Other');
+  await writeFile(current, '# Current');
+  for (const file of [other, current]) {
+    await mockOpen(file);
+    await page.getByRole('button', { name: /Open a document/ }).click();
+  }
+  await expect(page.locator('#preview h1')).toHaveText('Current');
+  await edit('# Unsaved edits');
+  await rm(folder, { recursive: true });
+  await app.evaluate(({ dialog }) => {
+    global.errors = [];
+    dialog.showMessageBox = async (_, options) => {
+      if (options.type === 'error') global.errors.push(options.detail);
+      return { response: 0 }; // Save changes
+    };
+  });
+  const recent = page.getByRole('navigation', { name: 'Recent documents' });
+  await recent.getByRole('button', { name: /other\.md/ }).click();
+  await expect.poll(() => app.evaluate(() => global.errors.length)).toBe(1);
+  await page.getByRole('button', { name: /Open a document/ }).click();
+  await expect.poll(() => app.evaluate(() => global.errors.length)).toBe(2);
+  for (const detail of await app.evaluate(() => global.errors)) expect(detail).toContain('ENOENT');
+  await expect(recent.getByRole('button', { name: /other\.md/ })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Raw Markdown' })).toContainText('Unsaved edits');
 });
