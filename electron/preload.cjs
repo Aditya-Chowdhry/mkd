@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('desktop', {
   platform: process.platform,
   getDocument: () => ipcRenderer.invoke('document:get'),
-  update: content => ipcRenderer.invoke('document:update', content),
+  update: (content, diskVersion) => ipcRenderer.invoke('document:update', content, diskVersion),
   action: name => ipcRenderer.invoke('document:action', name),
   openExternal: url => ipcRenderer.invoke('link:open', url),
   getRecent: () => ipcRenderer.invoke('recent:get'),

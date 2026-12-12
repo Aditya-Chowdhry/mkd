@@ -1,5 +1,5 @@
 import { EditorView, basicSetup } from 'codemirror';
-import { EditorState, Compartment } from '@codemirror/state';
+import { EditorState, EditorSelection, Transaction, Compartment } from '@codemirror/state';
 import { markdown } from '@codemirror/lang-markdown';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { openSearchPanel } from '@codemirror/search';
@@ -37,7 +37,8 @@ function updateStats() {
 function updateStatus(isDirty) {
   currentDocument.dirty = isDirty;
   $('dirty-dot').hidden = !isDirty;
-  $('save-status').textContent = isDirty ? 'Unsaved changes' : currentDocument.filePath ? 'All changes saved' : 'Ready to write';
+  $('save-status').textContent = currentDocument.conflict ? 'Unsaved changes · File changed on disk'
+    : isDirty ? 'Unsaved changes' : currentDocument.filePath ? 'All changes saved' : 'Ready to write';
 }
 function makeEditor() {
   editor = new EditorView({
@@ -47,12 +48,16 @@ function makeEditor() {
       editorTheme.of(dark ? oneDark : []),
       EditorView.contentAttributes.of({ 'aria-label': 'Raw Markdown', spellcheck: 'false' }),
       EditorView.updateListener.of(update => {
-        if (!update.docChanged) return;
+        if (!update.docChanged || update.transactions.some(tr => tr.annotation(Transaction.remote))) return;
         source = update.state.doc.toString();
         updateStats();
         updateStatus(true);
         const sent = ++revision;
-        api?.update(source).then(status => { if (sent === revision) updateStatus(status.dirty); })
+        api?.update(source, currentDocument.diskVersion).then(status => {
+          if (sent !== revision || status.diskVersion !== currentDocument.diskVersion) return;
+          currentDocument.conflict = status.conflict;
+          updateStatus(status.dirty);
+        })
           .catch(() => toast('Could not update the document. Please copy your changes before closing.'));
       }),
     ] }),
@@ -115,6 +120,7 @@ function renderRecent() {
 async function preview() {
   if (!source.trim()) {
     await renderMarkdown($('preview'), '', { onHeadings: setOutline });
+    if (source.trim()) return;
     $('preview').innerHTML = '<div class="empty-state"><div class="empty-mark">m↓</div><h1>Every idea starts somewhere.</h1><p>A fresh page, just for you. Make your first mark.</p><button class="primary-button" id="start-writing">Start writing <span>↗</span></button></div>';
     $('start-writing').addEventListener('click', () => setMode(true));
     return;
@@ -135,12 +141,41 @@ function setMode(value) {
   $('mode-status').textContent = editing ? 'EDITING' : 'PREVIEW';
   $('format-label').textContent = editing ? 'RAW MARKDOWN' : 'MARKDOWN';
   if (editing) { if (!editor) makeEditor(); editor.requestMeasure(); editor.focus(); }
-  else void preview();
+  else {
+    $('preview-scroll').focus({ preventScroll: true });
+    void preview();
+  }
 }
-function applyDocument(document) {
+function applyDocument({ previousContent, ...document }) {
   currentDocument = document;
   $('filename').textContent = document.name;
   $('filename').title = document.filePath || document.name;
+  if (document.reason === 'external' || document.reason === 'reload') {
+    // Keep edits made after the main process started sending this notification.
+    if (document.reason === 'external' && (document.conflict ||
+        (source !== previousContent && source !== document.content))) {
+      currentDocument.conflict = true;
+      updateStatus(true);
+      return;
+    }
+    source = document.content;
+    revision++;
+    if (editor) {
+      const doc = editor.state.toText(source);
+      const selection = editor.state.selection;
+      const ranges = selection.ranges.map(({ anchor, head }) =>
+        EditorSelection.range(Math.min(anchor, doc.length), Math.min(head, doc.length)));
+      editor.dispatch({
+        changes: { from: 0, to: editor.state.doc.length, insert: doc },
+        selection: EditorSelection.create(ranges, selection.mainIndex),
+        annotations: [Transaction.remote.of(true), Transaction.addToHistory.of(false)],
+      });
+    }
+    void preview();
+    updateStatus(false);
+    updateStats();
+    return;
+  }
   if (document.reason !== 'save') {
     source = document.content;
     revision++;

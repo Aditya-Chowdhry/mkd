@@ -40,6 +40,7 @@ The launcher prefers a packaged build in `release/`, then an installed macOS app
 ## Features
 
 - Preview by default, including when opening a document.
+- Open documents refresh when another app saves the file. If you have unsaved edits, Mkd keeps your draft and asks which version to use when you save.
 - Raw Markdown editor with syntax highlighting, line numbers, undo/redo, search, and line wrapping.
 - GitHub-flavored Markdown: tables, task lists, fenced code, and strikethrough.
 - Mermaid diagrams inside fenced `mermaid` code blocks. Invalid diagrams display their source and an error without breaking the document.

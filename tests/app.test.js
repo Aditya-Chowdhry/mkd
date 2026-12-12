@@ -1,5 +1,5 @@
 import { test, expect, _electron as electron } from '@playwright/test';
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -47,6 +47,28 @@ test('starts in preview and renders Mermaid without a network connection', async
   await page.screenshot({ path: 'test-results/mermaid.png', fullPage: true });
 });
 
+test('arrow keys scroll a newly opened preview and move the cursor in Edit', async () => {
+  const file = path.join(temporary, 'long.md');
+  await writeFile(file, '# Long document\nSecond line\n\n' + 'A paragraph.\n\n'.repeat(80));
+  await mockOpen(file);
+  await page.getByRole('button', { name: /Open a document/ }).click();
+  await expect(page.locator('#preview h1')).toHaveText('Long document');
+
+  const reader = page.getByRole('region', { name: 'Markdown preview' });
+  const scrollTop = () => reader.evaluate(element => element.scrollTop);
+  await expect(reader).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(scrollTop).toBe(0);
+
+  await page.getByRole('button', { name: 'Edit Markdown', exact: true }).click();
+  await page.keyboard.press('ArrowDown');
+  expect(await page.evaluate(() => document.getSelection().focusNode.textContent)).toBe('Second line');
+  await preview();
+  await expect(reader).toBeFocused();
+});
+
 test('edits raw Markdown, preserves it across mode switches, and supports undo', async () => {
   await edit('# My document\n\nHello **world**.\n\n```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n```');
   await expect(page.locator('#save-status')).toHaveText('Unsaved changes');
@@ -78,6 +100,85 @@ test('sanitizes untrusted Markdown and keeps Node out of the renderer', async ()
   expect(await page.evaluate(() => window.pwned)).toBeUndefined();
   expect(await page.evaluate(() => typeof require)).toBe('undefined');
   await expect(page.locator('#preview script, #preview iframe, #preview [onerror], #preview a[href^="javascript:"]')).toHaveCount(0);
+});
+
+test('external writes and atomic replacements refresh the preview at its reading position', async () => {
+  const file = path.join(temporary, 'reading.md');
+  const paragraphs = '\n\nA paragraph.'.repeat(100);
+  await writeFile(file, '# First' + paragraphs);
+  await mockOpen(file);
+  await page.getByRole('button', { name: /Open a document/ }).click();
+  await expect(page.locator('#preview h1')).toHaveText('First');
+  const reader = page.getByRole('region', { name: 'Markdown preview' });
+  await reader.evaluate(element => element.scrollTo({ top: 520, behavior: 'instant' }));
+  await writeFile(file, '# Second' + paragraphs);
+  await expect(page.locator('#preview h1')).toHaveText('Second');
+  expect(await reader.evaluate(element => element.scrollTop)).toBe(520);
+  await expect(reader).toBeFocused();
+
+  const replacement = path.join(temporary, 'replacement.tmp');
+  await writeFile(replacement, '# Replaced' + paragraphs);
+  await rename(replacement, file);
+  await expect(page.locator('#outline button')).toHaveText('Replaced');
+  await writeFile(file, '# Changed again');
+  await expect(page.locator('#preview h1')).toHaveText('Changed again');
+  await expect(page.locator('#word-count')).toHaveText('3 words');
+  await expect(page.locator('#dirty-dot')).toBeHidden();
+});
+
+test('a clean editor follows changes after Save As and keeps its cursor and focus', async () => {
+  const file = path.join(temporary, 'original.md');
+  const copy = path.join(temporary, 'copy.md');
+  const original = '# Title\nSecond line';
+  await writeFile(file, original);
+  await mockOpen(file);
+  await page.getByRole('button', { name: /Open a document/ }).click();
+  await expect(page.locator('#preview h1')).toHaveText('Title');
+  await page.getByRole('button', { name: 'Edit Markdown', exact: true }).click();
+  await page.keyboard.press('ArrowDown');
+  await mockSave(copy);
+  await page.keyboard.press(`${modifier}+Shift+s`);
+  await expect(page.locator('#filename')).toHaveText('copy.md');
+  await writeFile(file, '# Old file');
+  await writeFile(copy, original + '\nLatest line');
+  const editor = page.getByRole('textbox', { name: 'Raw Markdown' });
+  await expect(editor).toContainText('Latest line');
+  await expect(editor).toBeFocused();
+  expect(await page.evaluate(() => document.getSelection().focusNode.textContent)).toBe('Second line');
+  await expect(page.locator('#dirty-dot')).toBeHidden();
+});
+
+test('external edits preserve a draft until the user resolves the conflict on save', async () => {
+  const file = path.join(temporary, 'conflict.md');
+  await writeFile(file, '# Original');
+  await mockOpen(file);
+  await page.getByRole('button', { name: /Open a document/ }).click();
+  await expect(page.locator('#preview h1')).toHaveText('Original');
+  await edit('# My draft');
+  await writeFile(file, '# External draft');
+  const status = page.locator('#save-status');
+  await expect(status).toContainText('File changed on disk');
+  const editor = page.getByRole('textbox', { name: 'Raw Markdown' });
+  await expect(editor).toContainText('My draft');
+  await app.evaluate(({ dialog }) => {
+    global.conflictChoices = ['Cancel', 'Reload from disk', 'Overwrite file'];
+    dialog.showMessageBox = async (_, options) => ({ response: options.buttons.indexOf(global.conflictChoices.shift()) });
+  });
+  const save = () => page.evaluate(() => window.desktop.action('save'));
+  expect(await save()).toBe(false);
+  expect(await readFile(file, 'utf8')).toBe('# External draft');
+  await expect(editor).toContainText('My draft');
+  expect(await save()).toBe(true);
+  await expect(editor).toContainText('External draft');
+  await expect(status).toHaveText('All changes saved');
+
+  await edit('# Chosen version');
+  await writeFile(file, '# Another external change');
+  // Saving must also detect a change before the next watcher notification.
+  expect(await save()).toBe(true);
+  expect(await readFile(file, 'utf8')).toBe('# Chosen version');
+  await expect(status).toHaveText('All changes saved');
+  expect(await app.evaluate(() => global.conflictChoices)).toEqual([]);
 });
 
 test('saves, reopens, and saves as a separate Markdown file', async () => {
