@@ -1,4 +1,4 @@
-# Mkda
+# Mkd
 
 A preview-first Markdown desktop app for macOS, Windows, and Linux. Click **Edit** in the top right to switch to raw Markdown, and **Preview** to return to the reading view.
 
